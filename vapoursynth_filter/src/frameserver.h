@@ -57,6 +57,7 @@ class CSynthFilter;
 
 class FrameServerBase {
 public:
+    auto GetSourceRadius() const -> int { return _sourceRadius.load(); }
     constexpr auto GetVsCore() const -> VSCore * { return _vsCore; }
 
 protected:
@@ -73,6 +74,8 @@ protected:
     VSNode *_sourceClip = nullptr;
     VSNode *_scriptClip = nullptr;
     REFERENCE_TIME _scriptAvgFrameDuration = 0;
+    std::atomic<int> _sourceRadius = 0;
+    int _packedDepth = 0;
     std::string _errorString;
 };
 
@@ -86,6 +89,7 @@ public:
     using FrameServerBase::StopScript;
     constexpr auto LinkSynthFilter(const CSynthFilter *filter) -> void { _filter = filter; }
     constexpr auto GetScriptClip() const -> VSNode * { return _scriptClip; }
+    constexpr auto PackedDepth() const -> int { return _packedDepth; }
     constexpr auto GetSourceAvgFrameDuration() const -> REFERENCE_TIME { return _sourceAvgFrameDuration; }
     constexpr auto GetSourceAvgFrameRate() const -> int { return _sourceAvgFrameRate; }
     constexpr auto GetScriptAvgFrameDuration() const -> REFERENCE_TIME { return _scriptAvgFrameDuration; }

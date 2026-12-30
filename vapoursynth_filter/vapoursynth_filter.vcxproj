@@ -31,6 +31,11 @@
       <PreprocessorDefinitions>AVSF_VAPOURSYNTH;_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ResourceCompile>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(FrelioObserver)'=='true'">
+    <ClCompile>
+      <PreprocessorDefinitions>FRELIO_OBSERVER;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="src\frame_handler.h" />
     <ClInclude Include="src\frameserver.h" />

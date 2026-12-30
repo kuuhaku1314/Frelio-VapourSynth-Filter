@@ -15,6 +15,7 @@ public:
     auto STDMETHODCALLTYPE StoreSideData(GUID guidType, const BYTE *pData, size_t size) -> HRESULT;
     auto STDMETHODCALLTYPE RetrieveSideData(GUID guidType, const BYTE **pData, size_t *pSize) const -> HRESULT;
 
+    void Clear();
     auto ReadFrom(IMediaSideData *from) -> void;
     auto WriteTo(IMediaSideData *to) const -> void;
 
@@ -31,6 +32,9 @@ private:
     std::vector<BYTE> _hdrContentLightLevelData;
     std::vector<BYTE> _hdr10PlusData;
     std::vector<BYTE> _hdr3DOffsetData;
+    std::vector<BYTE> _doviRpu;
+    std::vector<BYTE> _doviMetadata;
+    std::vector<BYTE> _doviMetadataV2;
 };
 
 }

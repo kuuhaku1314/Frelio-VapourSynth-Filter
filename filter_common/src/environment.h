@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include "registry.h"
+#include "macros.h"
 #include "singleton.h"
 
 
@@ -33,6 +33,7 @@ public:
     }
 
     constexpr auto GetScriptPath() const -> const std::filesystem::path & { return _scriptPath; }
+    constexpr auto GetVSScriptPath() const -> const std::filesystem::path & { return _vsScriptPath; }
     auto SetScriptPath(const std::filesystem::path &scriptPath) -> void;
     auto IsInputFormatEnabled(std::wstring_view formatName) const -> bool;
     auto SetInputFormatEnabled(std::wstring_view formatName, bool enabled) -> void;
@@ -48,18 +49,13 @@ public:
 
 private:
     auto LoadSettingsFromIni() -> void;
-    auto LoadSettingsFromRegistry() -> void;
     auto ValidateExtraSrcBufferValues() -> void;
-    auto SaveSettingsToIni() const -> void;
-    auto SaveSettingsToRegistry() const -> void;
 
-    bool _useIni = false;
     CSimpleIniW _ini;
     std::filesystem::path _iniPath;
 
-    Registry _registry;
-
     std::filesystem::path _scriptPath;
+    std::filesystem::path _vsScriptPath;
     std::unordered_set<std::wstring_view> _enabledInputFormats;
     bool _isRemoteControlEnabled = false;
     int _initialSrcBuffer;

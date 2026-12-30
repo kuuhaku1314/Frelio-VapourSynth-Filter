@@ -20,6 +20,8 @@ public:
     auto STDMETHODCALLTYPE AddRef() -> ULONG override;
     auto STDMETHODCALLTYPE Release() -> ULONG override;
 
+    void ClearSideData() { _hdr.Clear(); }
+
     // IMediaSideData
     auto STDMETHODCALLTYPE SetSideData(GUID guidType, const BYTE *pData, size_t size) -> HRESULT override;
     auto STDMETHODCALLTYPE GetSideData(GUID guidType, const BYTE **pData, size_t *pSize) -> HRESULT override;

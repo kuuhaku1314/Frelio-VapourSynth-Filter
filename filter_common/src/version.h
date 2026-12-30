@@ -26,8 +26,8 @@ namespace SynthFilter {
     #define FILTER_NAME_BASE      "AviSynth Filter"
     #define FILTER_FILENAME_BASE  "avisynth_filter"
 #else
-    #define FILTER_NAME_BASE      "VapourSynth Filter"
-    #define FILTER_FILENAME_BASE  "vapoursynth_filter"
+    #define FILTER_NAME_BASE      "Frelio VapourSynth Filter"
+    #define FILTER_FILENAME_BASE  "frelio_vapoursynth_filter"
 #endif
 
 #define FILTER_NAME_WIDE          WIDEN(FILTER_NAME_BASE)

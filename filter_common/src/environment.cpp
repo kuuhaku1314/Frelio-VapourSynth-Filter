@@ -12,23 +12,18 @@ Environment::Environment()
     : _ini(true) {
     _wsetlocale(LC_ALL, L".UTF8");
 
-    std::array<WCHAR, MAX_PATH> processPathStr {};
-    std::filesystem::path processName;
-
-    if (GetModuleFileNameW(nullptr, processPathStr.data(), static_cast<DWORD>(processPathStr.size())) != 0) {
-        std::filesystem::path processPath = processPathStr.data();
-        processName = processPath.filename();
-        _iniPath = processPath.replace_filename(FILTER_FILENAME_BASE).replace_extension(L"ini");
-        _useIni = _ini.LoadFile(_iniPath.c_str()) == SI_OK;
+    // DirectShow's g_hInst identifies this AX, including when it is loaded as an external filter.
+    std::wstring modulePath(32768, L'\0');
+    const DWORD length = g_hInst ? GetModuleFileNameW(g_hInst, modulePath.data(), static_cast<DWORD>(modulePath.size())) : 0;
+    if (length == 0 || length >= modulePath.size()) {
+        throw "Could not locate the Frelio filter";
     }
-
-    if (_useIni) {
-        LoadSettingsFromIni();
-    } else if (_registry.Initialize()) {
-        LoadSettingsFromRegistry();
-    } else {
-        MessageBoxW(nullptr, L"Unload to load settings", FILTER_NAME_FULL, MB_ICONERROR);
+    modulePath.resize(length);
+    _iniPath = std::filesystem::path(modulePath).parent_path() / L"frelio_vapoursynth_filter.ini";
+    if (_ini.LoadFile(_iniPath.c_str()) != SI_OK) {
+        throw "Could not read the Frelio filter configuration";
     }
+    LoadSettingsFromIni();
 
     if (!_logPath.empty()) {
         _logFile = _wfsopen(_logPath.c_str(), L"w", _SH_DENYNO);
@@ -45,7 +40,11 @@ Environment::Environment()
                 },
                 &Format::PixelFormat::name);
 
-            Log(L"Loading process: %ls", processName.c_str());
+            std::array<WCHAR, MAX_PATH> processPath {};
+            const DWORD size = GetModuleFileNameW(nullptr, processPath.data(), static_cast<DWORD>(processPath.size()));
+            if (size > 0 && size < processPath.size()) {
+                Log(L"Loading process: %ls", std::filesystem::path(processPath.data()).filename().c_str());
+            }
         }
     }
 
@@ -59,27 +58,19 @@ Environment::~Environment() {
 }
 
 auto Environment::SaveSettings() const -> void {
-    if (_useIni) {
-        SaveSettingsToIni();
-    } else if (_registry) {
-        SaveSettingsToRegistry();
-    }
+    static_cast<void>(_ini.SaveFile(_iniPath.c_str()));
 }
 
 auto Environment::SetScriptPath(const std::filesystem::path &scriptPath) -> void {
     _scriptPath = scriptPath;
 
-    if (_useIni) {
-        _ini.SetValue(L"", SETTING_NAME_SCRIPT_FILE, _scriptPath.c_str());
-    }
+    _ini.SetValue(L"", SETTING_NAME_SCRIPT_FILE, _scriptPath.c_str());
 }
 
 auto Environment::SetRemoteControlEnabled(bool enabled) -> void {
     _isRemoteControlEnabled = enabled;
 
-    if (_useIni) {
-        _ini.SetBoolValue(L"", SETTING_NAME_REMOTE_CONTROL, enabled);
-    }
+    _ini.SetBoolValue(L"", SETTING_NAME_REMOTE_CONTROL, enabled);
 }
 
 auto Environment::IsInputFormatEnabled(std::wstring_view formatName) const -> bool {
@@ -93,14 +84,13 @@ auto Environment::SetInputFormatEnabled(std::wstring_view formatName, bool enabl
         _enabledInputFormats.erase(formatName);
     }
 
-    if (_useIni) {
-        const std::wstring settingName = std::format(L"{}{}", SETTING_NAME_INPUT_FORMAT_PREFIX, formatName);
-        _ini.SetBoolValue(L"", settingName.c_str(), enabled);
-    }
+    const std::wstring settingName = std::format(L"{}{}", SETTING_NAME_INPUT_FORMAT_PREFIX, formatName);
+    _ini.SetBoolValue(L"", settingName.c_str(), enabled);
 }
 
 auto Environment::LoadSettingsFromIni() -> void {
     _scriptPath = _ini.GetValue(L"", SETTING_NAME_SCRIPT_FILE, L"");
+    _vsScriptPath = _ini.GetValue(L"", L"VSScriptPath", L"");
 
     std::ranges::for_each(Format::PIXEL_FORMATS, [this](const Format::PixelFormat &format) {
         const std::wstring settingName = std::format(L"{}{}", SETTING_NAME_INPUT_FORMAT_PREFIX, format.name);
@@ -120,50 +110,12 @@ auto Environment::LoadSettingsFromIni() -> void {
     ValidateExtraSrcBufferValues();
 }
 
-auto Environment::LoadSettingsFromRegistry() -> void {
-    _scriptPath = _registry.ReadString(SETTING_NAME_SCRIPT_FILE);
-
-    std::ranges::for_each(Format::PIXEL_FORMATS, [this](const Format::PixelFormat &format) {
-        const std::wstring settingName = std::format(L"{}{}", SETTING_NAME_INPUT_FORMAT_PREFIX, format.name);
-        if (_registry.ReadNumber(settingName.c_str(), 1) != 0) {
-            _enabledInputFormats.emplace(format.name);
-        }
-    });
-
-    _isRemoteControlEnabled = _registry.ReadNumber(SETTING_NAME_REMOTE_CONTROL, 0) != 0;
-    _logPath = _registry.ReadString(SETTING_NAME_LOG_FILE);
-
-    _initialSrcBuffer = _registry.ReadNumber(SETTING_NAME_INITIAL_SRC_BUFFER, INITIAL_SRC_BUFFER);
-    _minExtraSrcBuffer = _registry.ReadNumber(SETTING_NAME_MIN_EXTRA_SRC_BUFFER, MIN_EXTRA_SRC_BUFFER);
-    _maxExtraSrcBuffer = _registry.ReadNumber(SETTING_NAME_MAX_EXTRA_SRC_BUFFER, MAX_EXTRA_SRC_BUFFER);
-    _extraSrcBufferDecStep = _registry.ReadNumber(SETTING_NAME_EXTRA_SRC_BUFFER_DEC_STEP, EXTRA_SRC_BUFFER_DEC_STEP);
-    _extraSrcBufferIncStep = _registry.ReadNumber(SETTING_NAME_EXTRA_SRC_BUFFER_INC_STEP, EXTRA_SRC_BUFFER_INC_STEP);
-    ValidateExtraSrcBufferValues();
-}
-
 auto Environment::ValidateExtraSrcBufferValues() -> void {
     _initialSrcBuffer = std::max(_initialSrcBuffer, 2);
     _minExtraSrcBuffer = std::max(_minExtraSrcBuffer, 0);
     _maxExtraSrcBuffer = std::max(_maxExtraSrcBuffer, _minExtraSrcBuffer);
     _extraSrcBufferDecStep = std::max(_extraSrcBufferDecStep, 0);
     _extraSrcBufferIncStep = std::max(_extraSrcBufferIncStep, 0);
-}
-
-auto Environment::SaveSettingsToIni() const -> void {
-    static_cast<void>(_ini.SaveFile(_iniPath.c_str()));
-}
-
-auto Environment::SaveSettingsToRegistry() const -> void {
-    static_cast<void>(_registry.WriteString(SETTING_NAME_SCRIPT_FILE, _scriptPath.c_str()));
-    static_cast<void>(_registry.WriteNumber(SETTING_NAME_REMOTE_CONTROL, _isRemoteControlEnabled));
-
-    std::ranges::for_each(
-        Format::PIXEL_FORMATS,
-        [this](std::wstring_view name) {
-            const std::wstring settingName = std::format(L"{}{}", SETTING_NAME_INPUT_FORMAT_PREFIX, name);
-            static_cast<void>(_registry.WriteNumber(settingName.c_str(), IsInputFormatEnabled(name)));
-        },
-        &Format::PixelFormat::name);
 }
 
 }

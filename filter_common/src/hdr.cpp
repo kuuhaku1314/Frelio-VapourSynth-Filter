@@ -11,8 +11,15 @@ auto STDMETHODCALLTYPE HDRSideData::StoreSideData(GUID guidType, const BYTE *pDa
         return E_FAIL;
     }
 
-    data->resize(size);
-    data->assign(pData, pData + size);
+    if (!pData || !size || size > data->max_size()) return E_INVALIDARG;
+    if ((guidType == IID_MediaSideDataHDR && size < sizeof(MediaSideDataHDR)) ||
+        (guidType == IID_MediaSideDataHDRContentLightLevel && size < sizeof(MediaSideDataHDRContentLightLevel)))
+        return E_INVALIDARG;
+    try {
+        data->assign(pData, pData + size);
+    } catch (const std::bad_alloc &) {
+        return E_OUTOFMEMORY;
+    }
 
     return S_OK;
 }
@@ -32,43 +39,38 @@ auto STDMETHODCALLTYPE HDRSideData::RetrieveSideData(GUID guidType, const BYTE *
     return S_OK;
 }
 
+void HDRSideData::Clear() {
+    _hdrData.clear();
+    _hdrContentLightLevelData.clear();
+    _hdr10PlusData.clear();
+    _hdr3DOffsetData.clear();
+    _doviRpu.clear();
+    _doviMetadata.clear();
+    _doviMetadataV2.clear();
+}
+
 auto HDRSideData::ReadFrom(IMediaSideData *from) -> void {
-    const BYTE *data;
-    size_t dataSize;
-
-    if (SUCCEEDED(from->GetSideData(IID_MediaSideDataHDR, &data, &dataSize))) {
-        StoreSideData(IID_MediaSideDataHDR, data, dataSize);
-    }
-
-    if (SUCCEEDED(from->GetSideData(IID_MediaSideDataHDRContentLightLevel, &data, &dataSize))) {
-        StoreSideData(IID_MediaSideDataHDRContentLightLevel, data, dataSize);
-    }
-
-    if (SUCCEEDED(from->GetSideData(IID_MediaSideDataHDR10Plus, &data, &dataSize))) {
-        StoreSideData(IID_MediaSideDataHDR10Plus, data, dataSize);
-    }
-
-    if (SUCCEEDED(from->GetSideData(IID_MediaSideData3DOffset, &data, &dataSize))) {
-        StoreSideData(IID_MediaSideData3DOffset, data, dataSize);
+    for (const auto &id : {IID_MediaSideDataHDR, IID_MediaSideDataHDRContentLightLevel,
+                           IID_MediaSideDataHDR10Plus, IID_MediaSideData3DOffset,
+                           IID_MediaSideDataDOVIRPU, IID_MediaSideDataDOVIMetadata, IID_MediaSideDataDOVIMetadataV2}) {
+        const BYTE *data = nullptr;
+        size_t size = 0;
+        if (from->GetSideData(id, &data, &size) == S_OK)
+            StoreSideData(id, data, size);
     }
 }
 
 auto HDRSideData::WriteTo(IMediaSideData *to) const -> void {
-    if (!_hdrData.empty()) {
-        to->SetSideData(IID_MediaSideDataHDR, _hdrData.data(), _hdrData.size());
-    }
-
-    if (!_hdrContentLightLevelData.empty()) {
-        to->SetSideData(IID_MediaSideDataHDRContentLightLevel, _hdrContentLightLevelData.data(), _hdrContentLightLevelData.size());
-    }
-
-    if (!_hdr10PlusData.empty()) {
-        to->SetSideData(IID_MediaSideDataHDR10Plus, _hdr10PlusData.data(), _hdr10PlusData.size());
-    }
-
-    if (!_hdr3DOffsetData.empty()) {
-        to->SetSideData(IID_MediaSideData3DOffset, _hdr3DOffsetData.data(), _hdr3DOffsetData.size());
-    }
+    const auto send = [to](const GUID &id, const std::vector<BYTE> &bytes) {
+        if (!bytes.empty()) to->SetSideData(id, bytes.data(), bytes.size());
+    };
+    send(IID_MediaSideDataHDR, _hdrData);
+    send(IID_MediaSideDataHDRContentLightLevel, _hdrContentLightLevelData);
+    send(IID_MediaSideDataHDR10Plus, _hdr10PlusData);
+    send(IID_MediaSideData3DOffset, _hdr3DOffsetData);
+    send(IID_MediaSideDataDOVIRPU, _doviRpu);
+    send(IID_MediaSideDataDOVIMetadata, _doviMetadata);
+    send(IID_MediaSideDataDOVIMetadataV2, _doviMetadataV2);
 }
 
 auto HDRSideData::GetHDRData() const -> std::optional<const BYTE *> {
@@ -119,6 +121,10 @@ auto HDRSideData::GetDataByGUID(GUID guidType) -> std::vector<BYTE> * {
     if (guidType == IID_MediaSideData3DOffset) {
         return &_hdr3DOffsetData;
     }
+
+    if (guidType == IID_MediaSideDataDOVIRPU) return &_doviRpu;
+    if (guidType == IID_MediaSideDataDOVIMetadata) return &_doviMetadata;
+    if (guidType == IID_MediaSideDataDOVIMetadataV2) return &_doviMetadataV2;
 
     return nullptr;
 }

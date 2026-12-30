@@ -5,6 +5,8 @@
 #include "environment.h"
 #include "util.h"
 
+#include <cstring>
+
 
 namespace SynthFilter {
 
@@ -199,17 +201,20 @@ private:
             }
         }
 
-        const int cycles = DivideRoundUp(rowSize, sizeof(Input));
+        // A decoder may supply tightly packed rows. Read only complete
+        // vectors and handle the last few pixels without touching padding.
+        const int cycles = rowSize / sizeof(Input);
+        const int tail = cycles * sizeof(Input);
 
         for (int y = 0; y < height; ++y) {
-            const Input *srcLine = reinterpret_cast<const Input *>(src);
             std::array<Output *, dstNumComponents> dstsLine;
             for (int p = 0; p < dstNumComponents; ++p) {
                 dstsLine[p] = reinterpret_cast<Output *>(dsts[p]);
             }
 
             for (int i = 0; i < cycles; ++i) {
-                const Input srcVec = *srcLine++;
+                Input srcVec;
+                std::memcpy(&srcVec, src + i * sizeof(Input), sizeof(Input));
                 Input dataVec;
 
                 if constexpr (intrinsicType == 1) {
@@ -231,6 +236,11 @@ private:
                 }
             }
 
+            for (int x = tail; x < rowSize; x += componentSize * srcNumComponents) {
+                for (int p = 0; p < dstNumComponents; ++p) {
+                    std::memcpy(dsts[p] + x / srcNumComponents, src + x + p * componentSize, componentSize);
+                }
+            }
             src += srcStride;
             for (int p = 0; p < dstNumComponents; ++p) {
                 dsts[p] += dstStrides[p];
@@ -256,7 +266,11 @@ private:
         for (int y = 0; y < height; ++y) {
             const Vector *src1LineAsVector = reinterpret_cast<const Vector *>(src1);
             const Vector *src2LineAsVector = reinterpret_cast<const Vector *>(src2);
-            Vector *dstLineAsVector = reinterpret_cast<Vector *>(dst);
+            BYTE *out = dst;
+            auto store = [&out](Vector value) {
+                std::memcpy(out, &value, sizeof(value));
+                out += sizeof(value);
+            };
 
             for (int i = 0; i < vectorCycles; ++i) {
                 const Vector src1Vec = *src1LineAsVector++;
@@ -264,32 +278,32 @@ private:
 
                 if constexpr (intrinsicType == 1) {
                     if constexpr (componentSize == 1) {
-                        *dstLineAsVector++ = _mm_unpacklo_epi8(src1Vec, src2Vec);
-                        *dstLineAsVector++ = _mm_unpackhi_epi8(src1Vec, src2Vec);
+                        store(_mm_unpacklo_epi8(src1Vec, src2Vec));
+                        store(_mm_unpackhi_epi8(src1Vec, src2Vec));
                     } else if constexpr (componentSize == 2) {
-                        *dstLineAsVector++ = _mm_unpacklo_epi16(src1Vec, src2Vec);
-                        *dstLineAsVector++ = _mm_unpackhi_epi16(src1Vec, src2Vec);
+                        store(_mm_unpacklo_epi16(src1Vec, src2Vec));
+                        store(_mm_unpackhi_epi16(src1Vec, src2Vec));
                     }
                 } else if constexpr (intrinsicType == 2) {
                     const Vector src1Permute = _mm256_permute4x64_epi64(src1Vec, _UV_PERMUTE_INDEX);
                     const Vector src2Permute = _mm256_permute4x64_epi64(src2Vec, _UV_PERMUTE_INDEX);
 
                     if constexpr (componentSize == 1) {
-                        *dstLineAsVector++ = _mm256_unpacklo_epi8(src1Permute, src2Permute);
-                        *dstLineAsVector++ = _mm256_unpackhi_epi8(src1Permute, src2Permute);
+                        store(_mm256_unpacklo_epi8(src1Permute, src2Permute));
+                        store(_mm256_unpackhi_epi8(src1Permute, src2Permute));
                     } else if constexpr (componentSize == 2) {
-                        *dstLineAsVector++ = _mm256_unpacklo_epi16(src1Permute, src2Permute);
-                        *dstLineAsVector++ = _mm256_unpackhi_epi16(src1Permute, src2Permute);
+                        store(_mm256_unpacklo_epi16(src1Permute, src2Permute));
+                        store(_mm256_unpackhi_epi16(src1Permute, src2Permute));
                     }
                 } else {
-                    *dstLineAsVector++ = src1Vec;
-                    *dstLineAsVector++ = src2Vec;
+                    store(src1Vec);
+                    store(src2Vec);
                 }
             }
 
             const Component *src1LineAsComponent = reinterpret_cast<const Component *>(src1LineAsVector);
             const Component *src2LineAsComponent = reinterpret_cast<const Component *>(src2LineAsVector);
-            Component *dstLineAsComponent = reinterpret_cast<Component *>(dstLineAsVector);
+            Component *dstLineAsComponent = reinterpret_cast<Component *>(out);
 
             for (int i = 0; i < remainderCycles; ++i) {
                 *dstLineAsComponent++ = *src1LineAsComponent++;
@@ -354,34 +368,26 @@ private:
                      , std::conditional_t<intrinsicType == 2, __m256i
                      , uint16_t>>;
 
-        const int cycles = DivideRoundUp(rowSize, sizeof(Vector));
-
+        const int end = rowSize - rowSize % sizeof(Vector);
         for (int y = 0; y < height; ++y) {
-            Vector *srcLine = reinterpret_cast<Vector *>(src);
-            Vector *dstLine = reinterpret_cast<Vector *>(dst);
-
-            for (int i = 0; i < cycles; ++i) {
+            for (int x = 0; x < end; x += sizeof(Vector)) {
+                Vector v;
+                std::memcpy(&v, src + x, sizeof(v));
                 if constexpr (intrinsicType == 1) {
-                    if constexpr (isRightShift) {
-                        *dstLine++ = _mm_srli_epi16(*srcLine++, shiftSize);
-                    } else {
-                        *dstLine++ = _mm_slli_epi16(*srcLine++, shiftSize);
-                    }
+                    v = isRightShift ? _mm_srli_epi16(v, shiftSize) : _mm_slli_epi16(v, shiftSize);
                 } else if constexpr (intrinsicType == 2) {
-                    if constexpr (isRightShift) {
-                        *dstLine++ = _mm256_srli_epi16(*srcLine++, shiftSize);
-                    } else {
-                        *dstLine++ = _mm256_slli_epi16(*srcLine++, shiftSize);
-                    }
+                    v = isRightShift ? _mm256_srli_epi16(v, shiftSize) : _mm256_slli_epi16(v, shiftSize);
                 } else {
-                    if constexpr (isRightShift) {
-                        *dstLine++ = *srcLine++ >> shiftSize;
-                    } else {
-                        *dstLine++ = *srcLine++ << shiftSize;
-                    }
+                    v = static_cast<uint16_t>(isRightShift ? v >> shiftSize : v << shiftSize);
                 }
+                std::memcpy(dst + x, &v, sizeof(v));
             }
-
+            for (int x = end; x < rowSize; x += 2) {
+                uint16_t v;
+                std::memcpy(&v, src + x, sizeof(v));
+                v = static_cast<uint16_t>(isRightShift ? v >> shiftSize : v << shiftSize);
+                std::memcpy(dst + x, &v, sizeof(v));
+            }
             src += stride;
             dst += stride;
         }

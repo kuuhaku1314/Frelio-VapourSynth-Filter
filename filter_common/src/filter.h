@@ -15,7 +15,7 @@ class
 #ifdef AVSF_AVISYNTH
     __declspec(uuid("e5e2c1a6-c90f-4247-8bf5-604fb180a932"))
 #else
-    __declspec(uuid("3ab7506b-fc4a-4144-8ee3-a97fab4f9cb3"))
+    __declspec(uuid("b5955464-4567-4a2d-855d-e2a439354da0"))
 #endif
         CSynthFilter
     : public CVideoTransformFilter
@@ -41,10 +41,16 @@ public:
     auto CheckInputType(const CMediaType *mtIn) -> HRESULT override;
     auto GetMediaType(int iPosition, CMediaType *pMediaType) -> HRESULT override;
     auto CheckTransform(const CMediaType *mtIn, const CMediaType *mtOut) -> HRESULT override;
+#ifdef FRELIO_OBSERVER
+    HRESULT AlterQuality(Quality q) override;
+#endif
     auto DecideBufferSize(IMemAllocator *pAlloc, ALLOCATOR_PROPERTIES *pProperties) -> HRESULT override;
     auto CompleteConnect(PIN_DIRECTION direction, IPin *pReceivePin) -> HRESULT override;
     auto StartStreaming() -> HRESULT override;
     auto Receive(IMediaSample *pSample) -> HRESULT override;
+#ifdef AVSF_VAPOURSYNTH
+    auto EndOfStream() -> HRESULT override;
+#endif
     auto BeginFlush() -> HRESULT override;
     auto EndFlush() -> HRESULT override;
     auto StopStreaming() -> HRESULT override;
@@ -54,6 +60,7 @@ public:
 
     constexpr auto GetInputFormat() const -> Format::VideoFormat { return _inputVideoFormat; }
     constexpr auto GetOutputFormat() const -> Format::VideoFormat { return _outputVideoFormat; }
+    auto TerminalPin() const -> IPin * { return m_pOutput; }
     auto ReloadScript(const std::filesystem::path &scriptPath) -> void;
     constexpr auto GetVideoSourcePath() const -> const std::filesystem::path & { return _videoSourcePath; }
     constexpr auto GetVideoFilterNames() const -> const std::vector<std::wstring> & { return _videoFilterNames; }

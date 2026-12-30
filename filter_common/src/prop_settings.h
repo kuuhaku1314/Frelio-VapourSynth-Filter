@@ -11,7 +11,7 @@ class
 #ifdef AVSF_AVISYNTH
     __declspec(uuid("90c56868-7d47-4aa2-a42d-06406a6db35f"))
 #else
-    __declspec(uuid("22366882-6669-4403-a5d7-bfeb53ea88e5"))
+    __declspec(uuid("fc2083e8-eaf1-4b5b-b75a-4606f2ab9812"))
 #endif
         CSynthFilterPropSettings : public CBasePropertyPage {
 

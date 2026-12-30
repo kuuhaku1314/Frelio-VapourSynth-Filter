@@ -18,11 +18,13 @@ public:
     DISABLE_COPYING(FrameHandler)
 
     auto AddInputSample(IMediaSample *inputSample) -> HRESULT;
+    auto FinishStream() -> bool;
     auto GetSourceFrame(int frameNb) -> const VSFrame *;
     auto BeginFlush() -> void;
     auto EndFlush() -> void;
     auto StartWorker() -> void;
     auto WaitForWorkerLatch() -> void;
+    auto WaitForPendingOutputFrames() -> void;
     auto GetInputBufferSize() const -> int;
     constexpr auto GetSourceFrameNb() const -> int { return _nextSourceFrameNb; }
     constexpr auto GetOutputFrameNb() const -> int { return _nextOutputFrameNb; }
@@ -42,7 +44,9 @@ private:
     static auto RefreshFrameRatesTemplate(int sampleNb, int &checkpointSampleNb, std::chrono::steady_clock::time_point &checkpointTime, int &currentFrameRate) -> void;
 
     auto ResetInput() -> void;
-    auto PrepareOutputSample(ATL::CComPtr<IMediaSample> &outSample, int outputFrameNb, const VSFrame *outputFrame, int sourceFrameNb) -> bool;
+    auto OutputPosition(int sourceCount, bool roundNearest) const -> int;
+    auto QueueOutputThrough(int last) -> HRESULT;
+    auto PrepareOutputSample(ATL::CComPtr<IMediaSample> &outSample, int outputFrameNb, const VSFrame *outputFrame, int sourceFrameNb, REFERENCE_TIME finalStop) -> bool;
     auto WorkerProc() -> void;
     auto GarbageCollect(int srcFrameNb) -> void;
     auto ChangeOutputFormat() -> bool;
@@ -60,20 +64,26 @@ private:
 
     mutable std::shared_mutex _sourceMutex;
     std::shared_mutex _outputMutex;
+    size_t _pendingOutputFrames = 0;
 
     std::condition_variable_any _addInputSampleCv;
     std::condition_variable_any _newSourceFrameCv;
     std::condition_variable_any _deliverSampleCv;
     std::condition_variable_any _flushOutputSampleCv;
 
+    REFERENCE_TIME _lastSampleDuration = 0;
+    std::atomic<bool> _outputFailed = false;
+    bool _sourceEnded = false;        // protected by _sourceMutex
+    bool _sendEosWhenEmpty = false;   // protected by _outputMutex
     int _nextSourceFrameNb;
-    int _nextProcessSourceFrameNb;
+    int _lastOutputFrameNb = -1;
+    REFERENCE_TIME _streamStopTime = 0;
     int _nextOutputFrameNb;
     REFERENCE_TIME _nextOutputFrameStartTime;
     std::atomic<int> _lastUsedSourceFrameNb;
     bool _notifyChangedOutputMediaType;
     int _nextDeliveryFrameNb;
-    int _extraSrcBuffer;
+    int _extraSrcBuffer = 0;
 
     std::thread _workerThread;
 

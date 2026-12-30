@@ -12,6 +12,7 @@ public:
     explicit CSynthFilterAllocator(HRESULT *phr);
 
     DISABLE_COPYING(CSynthFilterAllocator)
+    auto STDMETHODCALLTYPE ReleaseBuffer(IMediaSample *sample) -> HRESULT override;
 
 protected:
     auto Alloc() -> HRESULT override;

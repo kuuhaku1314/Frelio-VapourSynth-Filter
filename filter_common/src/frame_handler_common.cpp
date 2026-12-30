@@ -36,7 +36,7 @@ auto FrameHandler::WaitForWorkerLatch() -> void {
 
 auto FrameHandler::UpdateExtraSrcBuffer() -> void {
     if (const int sourceAvgFps = MainFrameServer::GetInstance().GetSourceAvgFrameRate();
-        _nextSourceFrameNb % (sourceAvgFps / FRAME_RATE_SCALE_FACTOR) == 0) {
+        sourceAvgFps > 0 && _nextSourceFrameNb % std::max(1, sourceAvgFps / FRAME_RATE_SCALE_FACTOR) == 0) {
         const double ratio = static_cast<double>(_currentInputFrameRate) / sourceAvgFps;
         Environment::GetInstance().Log(L"Source rate ratio %5f", ratio);
         if (ratio < 1 - EXTRA_SRC_BUFFER_CHANGE_THRESHOLD) {
@@ -99,36 +99,48 @@ auto FrameHandler::ChangeOutputFormat() -> bool {
     _filter._isInputMediaTypeChanged = false;
     _filter._needReloadScript = false;
 
-    AuxFrameServer::GetInstance().ReloadScript(_filter.m_pInput->CurrentMediaType(), true);
     auto potentialOutputMediaTypes = _filter.InputToOutputMediaType(&_filter.m_pInput->CurrentMediaType());
 
     if (const auto newOutputMediaTypeIter = std::ranges::find_if(potentialOutputMediaTypes,
         [this](const CMediaType &outputMediaType) -> bool {
-            /*
-             * "QueryAccept (Downstream)" forces the downstream to use the new output media type as-is, which may lead to wrong rendering result
-             * "ReceiveConnection" allows downstream to counter-propose suitable media type for the connection
-             * after ReceiveConnection(), the next output sample should carry the new output media type, which is handled in PrepareOutputSample()
-             */
-
-            const bool result = SUCCEEDED(_filter.m_pOutput->GetConnected()->ReceiveConnection(_filter.m_pOutput, &outputMediaType));
-            Environment::GetInstance().Log(L"Attempt to reconnect output pin with media type: output %ls result %d",
-                                           Format::LookupMediaSubtype(outputMediaType.subtype)->name,
-                                           result);
+            const auto &current = _filter.m_pOutput->CurrentMediaType();
+            if (current == outputMediaType) return true;
+            auto *downstream = _filter.m_pOutput->GetConnected();
+            const auto hr = downstream->ReceiveConnection(_filter.m_pOutput, &outputMediaType);
+            bool result = hr == S_OK;
+            // Some sinks only accept metadata updates on the next sample. Never
+            // use this path for a new surface size, pixel layout or stride.
+            if (hr == VFW_E_ALREADY_CONNECTED && current.subtype == outputMediaType.subtype &&
+                current.formattype == outputMediaType.formattype && current.lSampleSize == outputMediaType.lSampleSize) {
+                const auto *before = Format::GetBitmapInfo(current);
+                const auto *after = Format::GetBitmapInfo(outputMediaType);
+                if (before && after && !std::memcmp(before, after, sizeof(BITMAPINFOHEADER)) &&
+                    !std::memcmp(current.pbFormat, outputMediaType.pbFormat, sizeof(RECT) * 2))
+                    result = downstream->QueryAccept(&outputMediaType) == S_OK;
+            }
+            Environment::GetInstance().Log(L"Attempt to reconnect output pin: output %ls hr %08lx accepted %d",
+                                           Format::LookupMediaSubtype(outputMediaType.subtype)->name, hr, result);
             if (result) {
                 _filter.m_pOutput->SetMediaType(&outputMediaType);
                 _filter._outputVideoFormat = Format::GetVideoFormat(outputMediaType, &AuxFrameServer::GetInstance());
-                _notifyChangedOutputMediaType = true;
             }
 
             return result;
         });
         newOutputMediaTypeIter == potentialOutputMediaTypes.end()) {
         Environment::GetInstance().Log(L"Downstream does not accept any of the new output media types");
+        // Balance StopStreaming even after a rejected format change. Otherwise
+        // the graph's subsequent Stop waits forever for this flush to finish.
+        EndFlush();
+#ifdef AVSF_VAPOURSYNTH
+        _outputFailed = true;
+#endif
         _filter.AbortPlayback(VFW_E_TYPE_NOT_ACCEPTED);
         return false;
     }
 
     _filter.StartStreaming();
+    _notifyChangedOutputMediaType = true;
 
     return true;
 }

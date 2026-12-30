@@ -68,6 +68,21 @@ auto CSynthFilter::GetPin(int n) -> CBasePin * {
     return nullptr;
 }
 
+// Only LAV requests the optional 32-pixel stride for its direct mode.
+// PotPlayer accepts ReconnectEx but can discard the filter before connecting
+// its output. Keep the negotiated layout for ordinary 4:2:0 decoders.
+static CLSID DecoderClass(IPin *pin) {
+    PIN_INFO info {};
+    if (!pin || FAILED(pin->QueryPinInfo(&info)) || !info.pFilter) return CLSID_NULL;
+    CLSID id {};
+    const auto hr = info.pFilter->GetClassID(&id);
+    info.pFilter->Release();
+    return SUCCEEDED(hr) ? id : CLSID_NULL;
+}
+
+static constexpr CLSID LavVideo = {0xee30215d,0x164f,0x4a92,{0xa4,0xeb,0x9d,0x4c,0x13,0x39,0x0f,0x9f}};
+static constexpr CLSID PotVideo = {0x1466e668,0x190b,0x4f7b,{0x93,0x5e,0x56,0x6c,0xd6,0xf7,0xf7,0x7c}};
+
 auto CSynthFilter::CheckConnect(PIN_DIRECTION direction, IPin *pPin) -> HRESULT {
     HRESULT hr;
 
@@ -78,6 +93,7 @@ auto CSynthFilter::CheckConnect(PIN_DIRECTION direction, IPin *pPin) -> HRESULT 
     if (direction == PINDIR_INPUT) {
         ATL::CComPtr<IEnumMediaTypes> enumTypes;
         CheckHr(pPin->EnumMediaTypes(&enumTypes));
+        const bool potVideo = DecoderClass(pPin) == PotVideo;
 
         AM_MEDIA_TYPE *nextType;
         while (true) {
@@ -103,6 +119,15 @@ auto CSynthFilter::CheckConnect(PIN_DIRECTION direction, IPin *pPin) -> HRESULT 
                             _availableOutputMediaTypes.emplace_back(outputMediaType);
                         }
                         Environment::GetInstance().Log(L"Add compatible formats: input %5ls output %5ls", optInputPixelFormat->name, frameServerPixelFormat.name);
+                    }
+
+                    // With P010 first, accepting a temporary NV12 input and
+                    // reconnecting it after output negotiation can stall the
+                    // built-in decoder. Keep the script's actual output types
+                    // (including explicit depth conversion) for this input.
+                    if (potVideo && !_compatibleMediaTypes.empty() &&
+                        _compatibleMediaTypes.front().inputPixelFormat->mediaSubtype == MEDIASUBTYPE_P010) {
+                        break;
                     }
                 }
             } else if (hr == VFW_E_ENUM_OUT_OF_SYNC) {
@@ -171,6 +196,13 @@ auto CSynthFilter::CheckTransform(const CMediaType *mtIn, const CMediaType *mtOu
     return S_OK;
 }
 
+#ifdef FRELIO_OBSERVER
+HRESULT CSynthFilter::AlterQuality(Quality q) {
+    const auto status = CVideoTransformFilter::AlterQuality(q);
+    Environment::GetInstance().Log(L"BENCH quality %lld %lld %d %d %d",q.Late, q.TimeStamp,(int)q.Type,q.Proportion,(int)status);
+    return status;
+}
+#endif
 auto CSynthFilter::DecideBufferSize(IMemAllocator *pAlloc, ALLOCATOR_PROPERTIES *pProperties) -> HRESULT {
     HRESULT hr;
 
@@ -219,23 +251,22 @@ auto CSynthFilter::CompleteConnect(PIN_DIRECTION direction, IPin *pReceivePin) -
 
     if (m_pInput->IsConnected()) {
         if (!m_pOutput->IsConnected()) {
-            /*
-             * Before output pin is connected, we have a chance to check if input pin's current media type is correctly stride aligned.
-             * If not, reconnect with an aligned media type.
-             * By doing this, we can save the verbose negotiation via media sample's media type.
-             */
+            const auto &input = m_pInput->CurrentMediaType();
+            const auto *pixel = MediaTypeToPixelFormat(&input);
+            BITMAPINFOHEADER *bmi = Format::GetBitmapInfo(input);
+            if (!pixel || !bmi) return VFW_E_TYPE_NOT_ACCEPTED;
 
             const int strideAlignment = std::max(MEDIA_SAMPLE_STRIDE_ALGINMENT, Format::INPUT_MEDIA_SAMPLE_STRIDE_ALIGNMENT);
-
-            BITMAPINFOHEADER *bmi = Format::GetBitmapInfo(m_pInput->CurrentMediaType());
             const int alignedStride = FFALIGN(bmi->biWidth, strideAlignment);
-            if (bmi->biWidth != alignedStride) {
+            const bool yuv420 = pixel->subsampleWidthRatio == 2 && pixel->subsampleHeightRatio == 2;
+            if (bmi->biWidth != alignedStride && (!yuv420 || DecoderClass(m_pInput->GetConnected()) == LavVideo)) {
                 AM_MEDIA_TYPE alignedMediaType;
                 CheckHr(m_pInput->GetConnected()->ConnectionMediaType(&alignedMediaType));
 
                 bmi = Format::GetBitmapInfo(alignedMediaType);
                 bmi->biWidth = alignedStride;
                 bmi->biSizeImage = GetBitmapSize(bmi);
+                alignedMediaType.lSampleSize = bmi->biSizeImage;
 
                 if (m_pInput->QueryAccept(&alignedMediaType) == S_OK) {
                     hr = reinterpret_cast<IFilterGraph2 *>(m_pGraph)->ReconnectEx(m_pInput->GetConnected(), &alignedMediaType);
@@ -325,7 +356,15 @@ auto CSynthFilter::Receive(IMediaSample *pSample) -> HRESULT {
         _isInputMediaTypeChanged = true;
     }
 
-    if (ShouldSkipFrame(pSample)) {
+    bool skip = ShouldSkipFrame(pSample);
+#ifdef AVSF_VAPOURSYNTH
+    // The temporal model needs consecutive decoded frames even when the renderer runs late.
+    if (skip && MainFrameServer::GetInstance().GetSourceRadius()) {
+        Environment::GetInstance().Log(L"Retain input sample for temporal processing");
+        skip = false;
+    }
+#endif
+    if (skip) {
         m_bSampleSkipped = TRUE;
         return S_OK;
     }
@@ -367,6 +406,12 @@ auto CSynthFilter::Receive(IMediaSample *pSample) -> HRESULT {
     return hr;
 }
 
+#ifdef AVSF_VAPOURSYNTH
+auto CSynthFilter::EndOfStream() -> HRESULT {
+    return frameHandler->FinishStream() ? S_OK : __super::EndOfStream();
+}
+#endif
+
 auto CSynthFilter::BeginFlush() -> HRESULT {
     if (IsActive()) {
         frameHandler->BeginFlush();
@@ -378,6 +423,9 @@ auto CSynthFilter::BeginFlush() -> HRESULT {
 auto CSynthFilter::EndFlush() -> HRESULT {
     if (IsActive()) {
         frameHandler->WaitForWorkerLatch();
+#ifdef AVSF_VAPOURSYNTH
+        frameHandler->WaitForPendingOutputFrames();
+#endif
         MainFrameServer::GetInstance().StopScript();
         frameHandler->EndFlush();
     }
@@ -388,6 +436,9 @@ auto CSynthFilter::EndFlush() -> HRESULT {
 auto CSynthFilter::StopStreaming() -> HRESULT {
     frameHandler->BeginFlush();
     frameHandler->WaitForWorkerLatch();
+#ifdef AVSF_VAPOURSYNTH
+    frameHandler->WaitForPendingOutputFrames();
+#endif
     MainFrameServer::GetInstance().StopScript();
 
     // keep flushing until start streaming

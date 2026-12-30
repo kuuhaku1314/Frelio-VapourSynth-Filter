@@ -172,12 +172,9 @@ AMovieSetupRegisterServer( CLSID   clsServer
 
   // set Server string
   //
-  (void)StringCchPrintf( achTemp, NUMELMS(achTemp), TEXT("%ls"), szFileName );
-  lreturn = RegSetValue( hsubkey
-                       , (LPCTSTR)NULL
-                       , REG_SZ
-                       , (LPCTSTR)achTemp
-                       , sizeof(TCHAR) * (lstrlen(achTemp)+1) );
+  lreturn = RegSetValueExW(hsubkey, NULL, 0, REG_SZ,
+                           reinterpret_cast<const BYTE *>(szFileName),
+                           static_cast<DWORD>((lstrlenW(szFileName) + 1) * sizeof(WCHAR)));
   if( ERROR_SUCCESS != lreturn )
   {
     RegCloseKey( hkey );
@@ -374,34 +371,16 @@ AMovieDllRegisterServer2( BOOL bRegister )
   // get file name (where g_hInst is the
   // instance handle of the filter dll)
   //
-  WCHAR achFileName[MAX_PATH];
-
-  // WIN95 doesn't support GetModuleFileNameW
-  //
-  {
-    char achTemp[MAX_PATH];
-
-    DbgLog((LOG_TRACE, 2, TEXT("- get module file name")));
-
-    // g_hInst handle is set in our dll entry point. Make sure
-    // DllEntryPoint in dllentry.cpp is called
-    ASSERT(g_hInst != 0);
-
-    if( 0 == GetModuleFileNameA( g_hInst
-                              , achTemp
-                              , sizeof(achTemp) ) )
-    {
-      // we've failed!
-      DWORD dwerr = GetLastError();
-      return AmHresultFromWin32(dwerr);
-    }
-
-    MultiByteToWideChar( CP_ACP
-                       , 0L
-                       , achTemp
-                       , lstrlenA(achTemp) + 1
-                       , achFileName
-                       , NUMELMS(achFileName) );
+  WCHAR achFileName[32768];
+  if (!g_hInst) {
+    return E_UNEXPECTED;
+  }
+  const DWORD length = GetModuleFileNameW(g_hInst, achFileName, NUMELMS(achFileName));
+  if (length == 0) {
+    return HRESULT_FROM_WIN32(GetLastError());
+  }
+  if (length >= NUMELMS(achFileName)) {
+    return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
   }
 
   //

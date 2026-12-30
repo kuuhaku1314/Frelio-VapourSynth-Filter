@@ -4,10 +4,15 @@
 #include "format.h"
 #include "macros.h"
 
+#include <bit>
+#include <mfobjects.h>
+
 
 namespace SynthFilter {
 
 auto Format::VideoFormat::ColorSpaceInfo::Update(const DXVA_ExtendedFormat &dxvaExtFormat) -> void {
+    // Newer enum values use the high bit of the legacy signed DXVA bitfields.
+    const auto flags = std::bit_cast<DWORD>(dxvaExtFormat);
     switch (dxvaExtFormat.NominalRange) {
     case DXVA_NominalRange_Normal:
         colorRange = VSColorRange::VSC_RANGE_FULL;
@@ -17,7 +22,7 @@ auto Format::VideoFormat::ColorSpaceInfo::Update(const DXVA_ExtendedFormat &dxva
         break;
     }
 
-    switch (dxvaExtFormat.VideoPrimaries) {
+    switch ((flags & DXVA_VideoPrimariesMask) >> DXVA_VideoPrimariesShift) {
     case DXVA_VideoPrimaries_BT709:
         primaries = VSColorPrimaries::VSC_PRIMARIES_BT709;
         break;
@@ -37,9 +42,12 @@ auto Format::VideoFormat::ColorSpaceInfo::Update(const DXVA_ExtendedFormat &dxva
     case DXVA_VideoPrimaries_EBU3213:
         primaries = VSColorPrimaries::VSC_PRIMARIES_EBU3213_E;
         break;
+    case MFVideoPrimaries_BT2020:
+        primaries = VSColorPrimaries::VSC_PRIMARIES_BT2020;
+        break;
     }
 
-    switch (dxvaExtFormat.VideoTransferMatrix) {
+    switch ((flags & DXVA_VideoTransferMatrixMask) >> DXVA_VideoTransferMatrixShift) {
     case DXVA_VideoTransferMatrix_BT709:
         matrix = VSMatrixCoefficients::VSC_MATRIX_BT709;
         break;
@@ -49,9 +57,13 @@ auto Format::VideoFormat::ColorSpaceInfo::Update(const DXVA_ExtendedFormat &dxva
     case DXVA_VideoTransferMatrix_SMPTE240M:
         matrix = VSMatrixCoefficients::VSC_MATRIX_ST240_M;
         break;
+    case MFVideoTransferMatrix_BT2020_10:
+    case MFVideoTransferMatrix_BT2020_12:
+        matrix = VSMatrixCoefficients::VSC_MATRIX_BT2020_NCL;
+        break;
     }
 
-    switch (dxvaExtFormat.VideoTransferFunction) {
+    switch ((flags & DXVA_VideoTransFuncMask) >> DXVA_VideoTransFuncShift) {
     case DXVA_VideoTransFunc_10:
         transfer = VSTransferCharacteristics::VSC_TRANSFER_LINEAR;
         break;
@@ -66,6 +78,12 @@ auto Format::VideoFormat::ColorSpaceInfo::Update(const DXVA_ExtendedFormat &dxva
         break;
     case DXVA_VideoTransFunc_28:
         transfer = VSTransferCharacteristics::VSC_TRANSFER_BT470_BG;
+        break;
+    case MFVideoTransFunc_2084:
+        transfer = VSTransferCharacteristics::VSC_TRANSFER_ST2084;
+        break;
+    case MFVideoTransFunc_HLG:
+        transfer = VSTransferCharacteristics::VSC_TRANSFER_ARIB_B67;
         break;
     }
 }

@@ -11,6 +11,13 @@ namespace SynthFilter {
 CSynthFilterAllocator::CSynthFilterAllocator(HRESULT *phr)
     : CMemAllocator(NAME("CSynthFilterAllocator"), nullptr, phr) {}
 
+auto STDMETHODCALLTYPE CSynthFilterAllocator::ReleaseBuffer(IMediaSample *sample) -> HRESULT {
+    if (!sample) return E_POINTER;
+    // Clear per-frame data before the pool can hand this sample to another decoder frame.
+    static_cast<CSynthFilterMediaSample *>(sample)->ClearSideData();
+    return __super::ReleaseBuffer(sample);
+}
+
 // allocate CSynthFilterMediaSample instead of CMediaSample
 auto CSynthFilterAllocator::Alloc() -> HRESULT {
     const std::unique_lock lock(*this);
